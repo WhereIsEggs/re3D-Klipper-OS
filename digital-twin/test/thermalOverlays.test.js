@@ -98,6 +98,18 @@ test('fan animation follows valid output, stops at zero, and never treats missin
   assert.ok(fanReadings({ part_cooling: { speed: 1 } }, false).every((fan) => !fan.running && fan.output === 'Unknown'))
 })
 
+test('fan icons show speed changes at a readable cadence while preserving the reported shaft RPM', () => {
+  const channel = values => fanReadings({ part_cooling: values }, true)[1]
+  const readings = [120, 6500, 13000].map(rpm => channel({ rpm }))
+  const rates = readings.map(fan => 1 / parseFloat(fan.period))
+  assert.ok(rates[0] < rates[1] && rates[1] < rates[2])
+  assert.equal(rates[2], 1.5)
+  assert.deepEqual(readings.map(f => f.rpm), [120, 6500, 13000])
+  assert.equal(channel({ rpm: 26000 }).period, readings[2].period)
+  assert.equal(channel({ speed: 0.5, rated_rpm: 13000 }).period, readings[1].period)
+  assert.equal(channel({ speed: 0.5 }).period, readings[1].period)
+})
+
 test('hover identifies individual hotends, but not the bed, frame or empty space', () => {
   const model = new Group(), carriage = new Group()
   model.add(carriage)

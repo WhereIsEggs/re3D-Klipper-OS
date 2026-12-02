@@ -28,9 +28,11 @@
         <div class="callout-fans">
           <div v-for="fan in fanStates" :key="fan.id">
             <span class="callout-fan-label">
-              <span class="fan-indicator" :class="{ running: fan.running, unknown: fan.speed === null && fan.rpm === null }"
-                :style="{ '--fan-period': fan.period }" role="img" :aria-label="`${fan.label}: ${fan.detail}`">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><g class="fan-rotor">
+              <span class="fan-indicator" :class="{ running: fan.running, unknown: fan.speed === null && fan.rpm === null,
+                'motion-on': animateFans === true, 'motion-off': animateFans === false }"
+                role="img" :aria-label="`${fan.label}: ${fan.detail}`">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><g class="fan-rotor"
+                  @vue:mounted="syncFanIcon($event.el, fan.period)" @vue:updated="syncFanIcon($event.el, fan.period)">
                   <path v-for="angle in [0,120,240]" :key="angle" :transform="`rotate(${angle} 12 12)`"
                     d="M12 10 C8 7 9 2 13 3 C18 4 17 9 13 11 Z"/>
                   <circle cx="12" cy="12" r="2"/>
@@ -119,6 +121,7 @@ const props = defineProps({
   position: { type: Object, default: null },
   program: { type: Object, default: null },
   simulationTime: { type: Number, default: 0 },
+  playbackRate: { type: Number, default: 0 },
   liveJob: { type: Boolean, default: false },
   liveState: { type: String, default: 'printing' },
   liveProgram: { type: Object, default: null },
@@ -166,6 +169,17 @@ const thermalLayout = ref([])
 const motorStates = computed(() => motorReadings(props.motors, props.telemetryAvailable))
 let motorIndicators
 const fanStates = computed(() => fanReadings(props.fans, props.telemetryAvailable, props.heaters))
+const fanIconPeriods = new WeakMap()
+function syncFanIcon(element, period) {
+  if (fanIconPeriods.get(element) === period) return
+  const spin = element.getAnimations?.()[0]
+  // Retiming the existing 1 s CSS animation preserves its current shaft angle.
+  // Browsers without this API keep the readable one-turn-per-second animation.
+  if (spin?.updatePlaybackRate) {
+    spin.updatePlaybackRate(1 / parseFloat(period))
+    fanIconPeriods.set(element, period)
+  }
+}
 const thermalCards = computed(() => {
   const readings = thermalReadings(props.heaters, props.activeExtruder, props.telemetryAvailable)
   return thermalLayout.value.map((card) => ({ ...card, ...readings.find((reading) => reading.id === card.id) }))
@@ -237,6 +251,7 @@ const trail = new Float32Array(maxTrailPoints * 3)
 let renderer, scene, camera, controls, machine, observer, trailLine, trailAttribute
 let frame = null
 let fanAnimation, fanIndicators, playbackFans = [], extruderGears
+let indicatorProgram = null, indicatorPlayhead = null
 let fansTurning = false, gearsTurning = false, reducedMotion, renderResolution
 const driveMotion = createLiveExtruderDrive()
 let cadFrame = null, cadAnimating = false, redrawRequested = false, drawingCad = false
@@ -570,9 +585,14 @@ function syncFanAnimation() {
   if (!fanAnimation) return
   const now = performance.now()
   if (fanIndicators && (!props.enabled || document.hidden)) fanIndicators.group.visible = false
-  const live = !disposed && props.enabled && !document.hidden && !props.program
-  fansTurning = live && fanMotionEnabled() && fanAnimation.rotors.length > 0 && fanStates.value.some(({ running }) => running)
-  if (!fansTurning) fanAnimation.stop()
+  const visible = !disposed && props.enabled && !document.hidden
+  const live = visible && !props.program
+  const animate = visible && fanMotionEnabled()
+  fansTurning = animate && !props.program && fanAnimation.rotors.length > 0 && fanStates.value.some(({ running }) => running)
+  if (!fansTurning && !(animate && props.program && props.playbackRate > 0)) {
+    fanAnimation.stop()
+    fanIndicators?.resetClock()
+  }
   const drive = live && !reducedMotion.matches && props.telemetryAvailable ? props.driveSample : null
   if (drive) {
     const tool = { extruder: 0, extruder1: 1 }[drive.tool]
@@ -595,11 +615,12 @@ function applyPlaybackRotations(sample) {
   const part = samplePartCooling(props.program, props.simulationTime)
   const hotend = sampleHotendCooling(props.program, props.simulationTime)
   if (fanMotionEnabled()) {
-    fanAnimation?.setPlayback(part.dutySeconds, props.partFanRatedRpm, hotend.dutySeconds, props.hotendFanRatedRpm)
+    fanAnimation?.setPlayback(part.dutySeconds, props.partFanRatedRpm, hotend.dutySeconds, props.hotendFanRatedRpm,
+      part.speed, hotend.speed, props.playbackRate)
   }
   playbackFans = [
-    { id: 'part_cooling', speed: part.speed, running: part.speed > 0 },
-    { id: 'hotend_cooling', speed: hotend.speed, running: hotend.speed > 0 },
+    { id: 'part_cooling', ...part, running: part.speed > 0 },
+    { id: 'hotend_cooling', ...hotend, running: hotend.speed > 0 },
   ]
   extruderGears?.setAngles(...playbackDriveAngles(props.program, sample, props.driveMmPerRev))
 }
@@ -608,7 +629,7 @@ function fanMotionEnabled() {
   return props.animateFans ?? !reducedMotion.matches
 }
 
-watch([fanStates, () => props.driveSample, () => props.driveMmPerRev, () => props.program, () => props.enabled,
+watch([fanStates, () => props.driveSample, () => props.driveMmPerRev, () => props.program, () => props.playbackRate, () => props.enabled,
   () => props.animateFans], syncFanAnimation)
 
 function togglePreviewTarget() {
@@ -877,8 +898,13 @@ function drawCad(now) {
     if (moving) stepCadMotion(now)
     if (fansTurning) fanAnimation.update(fanStates.value, now / 1000)
     if (fanIndicators) {
-      const seconds = props.program ? props.simulationTime : now / 1000
-      fanIndicators.update(props.program ? playbackFans : fanStates.value, fanMotionEnabled() ? seconds : 0)
+      const rate = props.program ? props.playbackRate : 1
+      const animate = fanMotionEnabled()
+      const sought = props.program && (indicatorProgram !== props.program || (!rate && indicatorPlayhead !== props.simulationTime))
+      if (animate && sought) fanIndicators.seek(playbackFans, props.simulationTime)
+      else fanIndicators.update(props.program ? playbackFans : fanStates.value, animate && rate ? now / 1000 : null, Math.min(rate, 1))
+      indicatorProgram = props.program
+      indicatorPlayhead = props.simulationTime
     }
     if (gearsTurning) applyDrive(now)
     if (motorIndicators?.group.visible) motorIndicators.update(motorStates.value)
@@ -1186,10 +1212,10 @@ onBeforeUnmount(() => {
 .fan-indicator svg { display: block; width: 14px; height: 14px; fill: currentColor; }
 .fan-indicator.running { color: var(--brand); }
 .fan-indicator.unknown { opacity: .5; }
-.fan-rotor { transform-origin: 12px 12px; animation: fan-spin var(--fan-period) linear infinite paused; }
-.running .fan-rotor { animation-play-state: running; }
+.fan-rotor { transform-origin: 12px 12px; animation: fan-spin 1s linear infinite paused; }
+.running:not(.motion-off) .fan-rotor { animation-play-state: running; }
 @keyframes fan-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .fan-rotor { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .fan-indicator:not(.motion-on) .fan-rotor { animation-play-state: paused; } }
 .callout-fans { border-top: 1px solid var(--border); margin-top: 5px; padding-top: 4px; font-size: 9px; color: var(--muted); }
 .callout-fans > div { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .callout-fan-label { display: inline-flex; align-items: center; gap: 4px; }

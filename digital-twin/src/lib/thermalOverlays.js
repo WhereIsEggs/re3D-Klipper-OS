@@ -69,6 +69,10 @@ export function fanReadings(fans, available, heaters) {
     const rated = channel?.rated_rpm
     const estimatedRpm = rpm === null && speed !== null && Number.isFinite(rated) && rated > 0 ? speed * rated : null
     const shaftRpm = rpm ?? estimatedRpm
+    // The dashboard icon represents activity. Cap it at 1.5 turns per second
+    // so a 13,000 RPM GB4 fan stays legible on an ordinary display.
+    const iconRatedRpm = Number.isFinite(rated) && rated > 0 ? rated : 13000
+    const iconDuty = shaftRpm !== null ? Math.min(shaftRpm / iconRatedRpm, 1) : speed ?? 0
     const output = speed === null ? 'Unknown' : speed === 0 ? 'Off' : `${Math.max(1, Math.round(speed * 100))}%`
     const pwm = speed === null ? '' : `${Math.round(speed * 100)}% ${fromHeaters ? '(hotend control)' : 'PWM'}`
     let detail = pwm ? `${pwm} · RPM unavailable` : 'Unavailable'
@@ -79,7 +83,7 @@ export function fanReadings(fans, available, heaters) {
       detail = `${reading} ${rpm !== null ? 'measured' : 'estimated'}${pwm ? ' · ' + pwm : ''}`
     }
     return { ...fan, speed, rpm, estimatedRpm, running: shaftRpm !== null ? shaftRpm > 0 : speed !== null && speed > 0,
-      output, display, detail, period: `${shaftRpm > 0 ? 60 / shaftRpm : 0.5 / Math.max(speed ?? 0, 0.1)}s` }
+      output, display, detail, period: `${1 / (0.5 + iconDuty)}s` }
   })
 }
 

@@ -29,7 +29,7 @@
         <section class="panel scene-panel">
           <TwinScene v-if="localCad || cadUrl || (!program && !sourceDemo && state.machine.model === 'GB4' && hasPose)"
             :key="localCad ? localCadRevision : (cadUrl || `${sceneMachine.volume.x}/${sceneMachine.volume.y}/${sceneMachine.volume.z}`)"
-            :program="program" :simulation-time="playhead"
+            :program="program" :simulation-time="playhead" :playback-rate="playing ? speed : 0"
             :live-job="!program && status === 'live' && realPrintActive" :live-state="state.job.state"
             :live-program="program ? null : liveView.program" :live-sample="program ? null : liveView.sample"
             :live-position="program ? null : livePosition"

@@ -85,7 +85,7 @@ test('rated fans use PWM times nominal RPM on the original rotors and during fil
   assert.equal(parts.rpm, null)
   assert.match(parts.detail, /RPM estimated · 50% PWM/)
   assert.match(parts.display, /RPM est\./)
-  assert.equal(parseFloat(parts.period), 60 / 6500)
+  assert.ok(parseFloat(parts.period) > parseFloat(hotend.period))
   const turn = 2 * Math.PI, elapsed = 1 / 120
   fans.update(readings, 0)
   fans.update(readings, elapsed)
@@ -161,4 +161,27 @@ test('fan markers remain centered in their measured face planes as the scaled CA
     assert.equal(mount.children[0].scale.x, 1)
     assert.equal(mount.children[0].rotation.z, 0.1 * 6)
   })
+})
+
+test('a PWM change preserves the blue arrow phase after hours of live viewing and a file seek is repeatable', () => {
+  const animation = createFanRotations(cadFanAnchors(new Group()))
+  const parts = (speed, dutySeconds = 0) => [{ id: 'part_cooling', speed, dutySeconds, running: speed > 0 }]
+  const wheel = animation.group.getObjectByName('left part_cooling rotation').children[0]
+  const now = 4 * 3600
+  animation.update(parts(0.25), now)
+  animation.update(parts(0.25), now + 0.1)
+  const phase = wheel.rotation.z
+  animation.update(parts(1), now + 0.1)
+  assert.equal(wheel.rotation.z, phase)
+  animation.update(parts(1), now + 0.12)
+  assert.ok(Math.abs(wheel.rotation.z - phase - 6 * 0.02) < 1e-10)
+  animation.seek(parts(0.25, 0.3), 1.2)
+  const sought = wheel.rotation.z
+  assert.equal(sought, 1.2 + 5 * 0.3)
+  animation.update(parts(0.25), null)
+  animation.update(parts(0.25), now + 600)
+  assert.equal(wheel.rotation.z, sought)
+  animation.seek(parts(1, 4), 12)
+  animation.seek(parts(0.25, 0.3), 1.2)
+  assert.equal(wheel.rotation.z, sought)
 })
